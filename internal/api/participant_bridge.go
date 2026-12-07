@@ -739,6 +739,15 @@ func (h *Handler) applyParticipantDeliveryRecoveryPolicy(ctx context.Context, en
 	if h == nil || engine == nil {
 		return nil
 	}
+	// An explicit stop is authoritative. Missed-delivery recovery must not
+	// resurrect an agent the user stopped; the message stays pending instead.
+	// Read the record's raw desired state because the contract view also maps a
+	// legacy stopped status to "stopped"; only the persisted value proves intent.
+	if h.svc != nil {
+		if record, ok := h.svc.Agent(view.ID); ok && strings.EqualFold(strings.TrimSpace(record.DesiredState), agent.DesiredStateStopped) {
+			return nil
+		}
+	}
 	agents := engine.Agents()
 	switch agentruntime.State(view.Status.State) {
 	case agentruntime.StateCreated, agentruntime.StateStopped, agentruntime.StateExited, agentruntime.StateFailed:

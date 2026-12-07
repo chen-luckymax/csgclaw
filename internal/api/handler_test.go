@@ -8118,6 +8118,80 @@ func TestPublishParticipantEventStartsStoppedWorker(t *testing.T) {
 
 }
 
+func TestRecoverMissedParticipantDeliveryKeepsExplicitStop(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
+
+	started := make(chan string, 1)
+	restoreDefault := agent.TestOnlySetDefaultControllerOption(func(s *agent.Controller) error {
+		return agent.WithRuntime(fakeCompatRuntime{
+			info: func(context.Context, agentruntime.Handle) (agentruntime.Info, error) {
+				return agentruntime.Info{HandleID: "box-stale", State: agentruntime.StateStopped}, nil
+			},
+			start: func(_ context.Context, h agentruntime.Handle) (agentruntime.State, error) {
+				started <- h.HandleID
+				return agentruntime.StateRunning, nil
+			},
+		})(s)
+	})
+	t.Cleanup(restoreDefault)
+
+	statePath := filepath.Join(t.TempDir(), "agents.json")
+	if err := writeSeededAgents(statePath, []agent.Agent{
+		{
+			ID:              "u-worker",
+			Name:            "worker",
+			Role:            agent.RoleWorker,
+			RuntimeID:       "rt-u-worker",
+			BoxID:           "box-stale",
+			Status:          string(agentruntime.StateStopped),
+			AgentProfile:    agent.AgentProfile{Name: "worker", Provider: agent.ProviderCodex, ModelID: "gpt-5.5", ProfileComplete: true},
+			ProfileComplete: true,
+			CreatedAt:       time.Date(2026, 4, 1, 11, 0, 0, 0, time.UTC),
+		},
+	}); err != nil {
+		t.Fatalf("writeSeededAgents() error = %v", err)
+	}
+	svc, err := agent.NewController(
+		config.ModelConfig{ModelID: "gpt-5.5"},
+		config.ServerConfig{ListenAddr: ":18080", AccessToken: "token"}, "manager-image:test", statePath,
+	)
+	if err != nil {
+		t.Fatalf("NewService() error = %v", err)
+	}
+	t.Cleanup(func() { _ = svc.Close() })
+
+	engine := agentengine.New(svc)
+	current, err := engine.Agents().Get(t.Context(), "u-worker", agentengine.AgentGetOptions{})
+	if err != nil {
+		t.Fatalf("Get() error = %v", err)
+	}
+	current.Spec.DesiredState = agentengine.AgentDesiredStateStopped
+	if _, err := engine.Agents().Update(t.Context(), "u-worker", agentengine.AgentUpdateRequest{
+		Spec: current.Spec, FieldMask: []string{"desired_state"}, ResourceVersion: current.ResourceVersion,
+	}); err != nil {
+		t.Fatalf("stop update error = %v", err)
+	}
+
+	srv := &Handler{svc: svc, agentEngine: engine}
+	srv.recoverMissedParticipantDelivery(engine, "u-worker")
+
+	select {
+	case handleID := <-started:
+		t.Fatalf("started explicitly stopped worker %q", handleID)
+	default:
+	}
+
+	got, err := engine.Agents().Get(t.Context(), "u-worker", agentengine.AgentGetOptions{})
+	if err != nil {
+		t.Fatalf("Get() after recovery error = %v", err)
+	}
+	if got.Spec.DesiredState != agentengine.AgentDesiredStateStopped {
+		t.Fatalf("desired_state = %q, want %q", got.Spec.DesiredState, agentengine.AgentDesiredStateStopped)
+	}
+}
+
 func TestHandleBotEventsRequeuesWhenSSEWriteFails(t *testing.T) {
 	now := time.Now().UTC()
 	imSvc := im.NewServiceFromBootstrap(im.Bootstrap{
