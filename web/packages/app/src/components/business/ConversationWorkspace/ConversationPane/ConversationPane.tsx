@@ -237,6 +237,8 @@ function ConversationPaneContent({
   onComposerCompositionStart,
   onComposerCompositionEnd,
   onSendMessage,
+  onSteerMessage,
+  steerNotice,
   cloudSendConfirmation,
   onRetrySend,
   onStopSend,
@@ -376,6 +378,15 @@ function ConversationPaneContent({
     workingParticipantsWithActivity,
   ]);
   const roomTurns = workingParticipantsWithActivity.filter((participant) => !participant.threadRootID);
+  // Steering targets the room manager's active turn. In a multi-agent room the
+  // other working rows are worker turns, and silently steering the first one
+  // would send the user's guidance to the wrong agent.
+  const steerCandidates = roomTurns.filter((participant) => participant.participantID);
+  const managerSteerCandidates = conversation.manager_id
+    ? steerCandidates.filter((participant) => localIdentitiesMatch(participant.id, conversation.manager_id ?? ""))
+    : [];
+  const steerParticipants =
+    managerSteerCandidates.length > 0 ? managerSteerCandidates : steerCandidates.length === 1 ? steerCandidates : [];
   const stoppableParticipant =
     !conversation.cloud_agent &&
     onStopWorkingTurn &&
@@ -723,6 +734,7 @@ function ConversationPaneContent({
         hideWorkingContextUsage
         stoppableParticipant={stoppableParticipant}
         workingParticipants={conversation.cloud_agent || collaboration ? [] : messageControls.composerParticipants}
+        steerParticipants={conversation.cloud_agent || collaboration ? [] : steerParticipants}
         onApplyMention={onApplyMention}
         onApplySlashCandidate={onApplySlashCandidate}
         onAddAttachments={onAddAttachments}
@@ -733,6 +745,8 @@ function ConversationPaneContent({
         onPreviewAttachment={handlePreviewAttachment}
         onRetrySend={onRetrySend}
         onSendMessage={onSendMessage}
+        onSteerMessage={onSteerMessage}
+        steerNotice={steerNotice}
         onStopSend={onStopSend}
         onUndoRemoveAttachment={onUndoRemoveAttachment}
         onStopWorkingTurn={onStopWorkingTurn}
